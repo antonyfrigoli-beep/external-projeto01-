@@ -1,6 +1,8 @@
 const LICENSE_URL = "https://gh777-license-api.marcelamartinszx12.workers.dev/api/keys/validate";
 const KEY_ID = "patchhub-ed25519-v1";
 const PACKAGE_LIMIT = 25 * 1024 * 1024;
+const CATALOG_ICON_LIMIT = 2 * 1024 * 1024;
+const CATALOG_ICON_TOKEN_TTL_SECONDS = 300;
 const encoder = new TextEncoder();
 
 function b64url(value) {
@@ -67,30 +69,57 @@ async function readSmallJSON(request, maximumBytes = 16 * 1024) {
   return JSON.parse(text);
 }
 
-async function validateLicense(request) {
+const LICENSE_VALIDATION_UNAVAILABLE = Symbol("license_validation_unavailable");
+const LICENSE_REJECTION_CODES = new Set(["INVALID_KEY", "INVALID_LICENSE", "REVOKED", "EXPIRED", "DEVICE_MISMATCH"]);
+const LICENSE_REJECTION_STATUSES = new Set(["invalid", "revoked", "expired", "device_mismatch"]);
+
+function isExplicitLicenseRejection(payload) {
+  const status = String(payload?.status || "").toLowerCase();
+  const errorCode = String(payload?.errorCode || "").toUpperCase();
+  return LICENSE_REJECTION_CODES.has(errorCode) || LICENSE_REJECTION_STATUSES.has(status);
+}
+
+async function validateLicense(request, env) {
   const authorization = request.headers.get("Authorization") || "";
   const deviceID = request.headers.get("X-PatchHub-Device-Id") || "";
   if (!/^Bearer [^\s]{1,4096}$/.test(authorization) || !validDeviceID(deviceID)) return null;
 
   const key = authorization.slice(7);
+  const licenseAPI = env?.LICENSE_API;
+  if (!licenseAPI || typeof licenseAPI.fetch !== "function") return LICENSE_VALIDATION_UNAVAILABLE;
+
   try {
-    const response = await fetch(LICENSE_URL, {
+    const response = await licenseAPI.fetch(new Request(LICENSE_URL, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ key, deviceId: deviceID }),
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) return null;
-    const body = await response.json();
-    const payload = body?.result?.data?.json || body;
-    if (payload?.success !== true || payload?.active !== true || String(payload?.status || "").toLowerCase() !== "active") {
-      return null;
+    }));
+    if (!response.ok) return LICENSE_VALIDATION_UNAVAILABLE;
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      return LICENSE_VALIDATION_UNAVAILABLE;
     }
-    return { deviceID, key };
+    const payload = body?.result?.data?.json || body;
+    if (payload?.success === true && payload?.active === true && String(payload?.status || "").toLowerCase() === "active") {
+      return { deviceID, key };
+    }
+    if (isExplicitLicenseRejection(payload)) return null;
+    return LICENSE_VALIDATION_UNAVAILABLE;
   } catch {
-    return null;
+    return LICENSE_VALIDATION_UNAVAILABLE;
   }
+}
+
+function licenseFailureResponse(validation) {
+  if (validation === LICENSE_VALIDATION_UNAVAILABLE) {
+    return fail(503, "License verification unavailable");
+  }
+  if (!validation) return fail(401, "License rejected");
+  return null;
 }
 
 async function readCatalog(env) {
@@ -157,6 +186,47 @@ async function loadStateKey(env) {
   const rawKey = fromB64url(encodedStateKey, 128);
   if (rawKey.length !== 32) throw new Error("Invalid session state key");
   return crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function isSecureCatalogIcon(item) {
+  return Boolean(
+    item &&
+      typeof item.iconR2Key === "string" &&
+      item.iconR2Key.startsWith(`icons/${item.id}/`) &&
+      item.iconR2Key.length <= 1024 &&
+      ["image/png", "image/jpeg", "image/webp"].includes(item.iconContentType)
+  );
+}
+
+async function createCatalogIconToken(stateKey, itemID) {
+  const expiresAt = Math.floor(Date.now() / 1000) + CATALOG_ICON_TOKEN_TTL_SECONDS;
+  const nonce = randomBytes(12);
+  const aad = encoder.encode(`PatchHub/catalog-icon/v1|${itemID}`);
+  const plaintext = encoder.encode(JSON.stringify({ id: itemID, expiresAt }));
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, stateKey, plaintext));
+  const tokenBytes = new Uint8Array(nonce.length + ciphertext.length);
+  tokenBytes.set(nonce);
+  tokenBytes.set(ciphertext, nonce.length);
+  return b64url(tokenBytes);
+}
+
+async function validateCatalogIconToken(stateKey, itemID, token) {
+  let tokenBytes;
+  try { tokenBytes = fromB64url(token, 512); }
+  catch { return false; }
+  if (tokenBytes.length < 29) return false;
+  try {
+    const nonce = tokenBytes.slice(0, 12);
+    const ciphertext = tokenBytes.slice(12);
+    const aad = encoder.encode(`PatchHub/catalog-icon/v1|${itemID}`);
+    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, stateKey, ciphertext);
+    const claims = JSON.parse(new TextDecoder().decode(plaintext));
+    const now = Math.floor(Date.now() / 1000);
+    return claims?.id === itemID && Number.isInteger(claims?.expiresAt) &&
+      claims.expiresAt > now && claims.expiresAt <= now + CATALOG_ICON_TOKEN_TTL_SECONDS;
+  } catch {
+    return false;
+  }
 }
 
 async function encryptSessionState(key, sessionID, deviceHash, sessionKey) {
@@ -447,15 +517,30 @@ async function route(request, env) {
   const method = request.method;
 
   if (path === "/api/mobile/catalog" && method === "GET") {
-    const license = await validateLicense(request);
-    if (!license) return fail(401, "License rejected");
+    const license = await validateLicense(request, env);
+    const licenseFailure = licenseFailureResponse(license);
+    if (licenseFailure) return licenseFailure;
     try {
       const catalog = await readCatalog(env);
-      const patches = catalog.items.filter(isSecureCatalogItem).map((item) => ({
+      const secureItems = catalog.items.filter(isSecureCatalogItem);
+      const hasIcons = secureItems.some(isSecureCatalogIcon);
+      const iconStateKey = hasIcons ? await loadStateKey(env) : null;
+      const patches = await Promise.all(secureItems.map(async (item) => {
+        const iconURL = isSecureCatalogIcon(item)
+          ? (() => {
+              const target = new URL(`/api/mobile/icons/${encodeURIComponent(item.id)}`, url.origin);
+              return createCatalogIconToken(iconStateKey, item.id).then((ticket) => {
+                target.searchParams.set("ticket", ticket);
+                return target.toString();
+              });
+            })()
+          : null;
+        return {
         id: item.id,
         name: item.name,
         feature: item.feature,
         packageURL: `${url.origin}/api/mobile/patches/${encodeURIComponent(item.id)}/download`,
+        ...(iconURL ? { iconURL: await iconURL } : {}),
         packageFilename: item.packageFilename,
         game: item.game || "ff_normal",
         packageSize: item.packageSize,
@@ -463,6 +548,7 @@ async function route(request, env) {
         packageFormatVersion: item.packageFormatVersion,
         isPasswordProtected: item.isPasswordProtected,
         secureTransportVersion: 2,
+        };
       }));
       const enabledGames = Array.isArray(catalog.enabledGames) && catalog.enabledGames.length
         ? catalog.enabledGames
@@ -480,9 +566,39 @@ async function route(request, env) {
     }
   }
 
+  const iconMatch = path.match(/^\/api\/mobile\/icons\/([A-Za-z0-9._-]{1,128})$/);
+  if (iconMatch && method === "GET") {
+    const itemID = iconMatch[1];
+    const ticket = url.searchParams.get("ticket") || "";
+    if (!ticket) return fail(401, "Icon ticket required");
+    try {
+      const catalog = await readCatalog(env);
+      const item = catalog.items.find((candidate) => candidate.id === itemID);
+      if (!isSecureCatalogItem(item) || !isSecureCatalogIcon(item)) return fail(404, "Icon unavailable");
+      const stateKey = await loadStateKey(env);
+      if (!await validateCatalogIconToken(stateKey, itemID, ticket)) return fail(401, "Icon ticket rejected");
+      const object = await env.PATCHES_BUCKET.get(item.iconR2Key);
+      if (!object) return fail(404, "Icon unavailable");
+      const bytes = new Uint8Array(await object.arrayBuffer());
+      if (!bytes.length || bytes.length > CATALOG_ICON_LIMIT) return fail(404, "Icon unavailable");
+      return new Response(bytes, {
+        headers: {
+          "Content-Type": item.iconContentType,
+          "Content-Length": String(bytes.length),
+          "Cache-Control": "private, no-store",
+          Pragma: "no-cache",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch {
+      return fail(503, "Icon unavailable");
+    }
+  }
+
   if (path === "/api/mobile/session" && method === "POST") {
-    const license = await validateLicense(request);
-    if (!license) return fail(401, "License rejected");
+    const license = await validateLicense(request, env);
+    const licenseFailure = licenseFailureResponse(license);
+    if (licenseFailure) return licenseFailure;
     try {
       return await issueSession(request, env, license);
     } catch {
@@ -493,8 +609,9 @@ async function route(request, env) {
   const match = path.match(/^\/api\/mobile\/patches\/([A-Za-z0-9._-]{1,128})\/(manifest|download)$/);
   const expectedMethod = match?.[2] === "manifest" ? "POST" : "GET";
   if (match && method === expectedMethod) {
-    const license = await validateLicense(request);
-    if (!license) return fail(401, "License rejected");
+    const license = await validateLicense(request, env);
+    const licenseFailure = licenseFailureResponse(license);
+    if (licenseFailure) return licenseFailure;
     try {
       const session = await loadSession(request, env, license);
       if (!session) return fail(401, "Session rejected");

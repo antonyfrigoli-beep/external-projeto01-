@@ -82,6 +82,7 @@ async function main() {
   const deviceID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   const licenseKey = "TEST-ONLY-LICENSE-NOT-A-REAL-SECRET";
   const packageBytes = encoder.encode("mock .3105 bytes used only for the local protocol test");
+  const iconBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
   const packageHash = await digestHex(packageBytes);
   const catalogItem = {
     id: "unit-test-patch",
@@ -89,6 +90,8 @@ async function main() {
     feature: "cache",
     packageFilename: "unit-test.3105",
     r2Key: "patches/unit-test-patch/unit-test.3105",
+    iconR2Key: "icons/unit-test-patch/icon.png",
+    iconContentType: "image/png",
     packageSize: packageBytes.length,
     packageSha256: packageHash,
     game: "ff_max",
@@ -105,22 +108,41 @@ async function main() {
       async get(key) {
         if (key === "config/catalog.json") return { async json() { return { items: [catalogItem] }; } };
         if (key === catalogItem.r2Key) return { async arrayBuffer() { return packageBytes.buffer.slice(packageBytes.byteOffset, packageBytes.byteOffset + packageBytes.byteLength); } };
+        if (key === catalogItem.iconR2Key) return { async arrayBuffer() { return iconBytes.buffer.slice(iconBytes.byteOffset, iconBytes.byteOffset + iconBytes.byteLength); } };
         return null;
+      },
+    },
+    LICENSE_API: {
+      async fetch(serviceRequest) {
+        assert.equal(serviceRequest.redirect, "manual");
+        return globalThis.fetch(serviceRequest.url, {
+          method: serviceRequest.method,
+          headers: serviceRequest.headers,
+          body: await serviceRequest.clone().text(),
+          redirect: serviceRequest.redirect,
+        });
       },
     },
   };
 
   const originalFetch = globalThis.fetch;
-  let licensesAccepted = true;
+  let licenseFetchMode = "active";
   globalThis.fetch = async (url, options) => {
     assert.equal(String(url), "https://gh777-license-api.marcelamartinszx12.workers.dev/api/keys/validate");
     assert.equal(options.method, "POST");
     const payload = JSON.parse(options.body);
     assert.equal(payload.key, licenseKey);
     assert.equal(payload.deviceId, deviceID);
-    return new Response(JSON.stringify(licensesAccepted
-      ? { success: true, active: true, status: "active" }
-      : { success: false, active: false, status: "revoked" }), { status: 200 });
+    if (licenseFetchMode === "network-error") throw new Error("upstream unavailable");
+    if (licenseFetchMode === "upstream-http-error") return new Response("unavailable", { status: 503 });
+    if (licenseFetchMode === "malformed-json") return new Response("not-json", { status: 200 });
+    const responses = {
+      active: { success: true, active: true, status: "active" },
+      revoked: { success: false, valid: false, active: false, status: "revoked", errorCode: "REVOKED" },
+      paused: { success: false, valid: false, active: false, status: "paused", errorCode: "SERVICE_PAUSED" },
+      unrecognized: { success: false, active: false, status: "unknown" },
+    };
+    return new Response(JSON.stringify(responses[licenseFetchMode]), { status: 200 });
   };
 
   try {
@@ -133,6 +155,17 @@ async function main() {
     assert.deepEqual(catalog.enabledGames, ["ff_max"]);
     assert.equal(catalog.patches[0].secureTransportVersion, 2);
     assert.equal("packagePassword" in catalog.patches[0], false);
+    assert.match(catalog.patches[0].iconURL, /^https:\/\/catalog\.test\/api\/mobile\/icons\/unit-test-patch\?ticket=/);
+    assert.equal("iconR2Key" in catalog.patches[0], false);
+
+    const iconResponse = await handleSecureApi(new Request(catalog.patches[0].iconURL), env);
+    assert.equal(iconResponse.status, 200);
+    assert.equal(iconResponse.headers.get("content-type"), "image/png");
+    assert.deepEqual(new Uint8Array(await iconResponse.arrayBuffer()), iconBytes);
+    const iconWithoutTicket = await handleSecureApi(new Request("https://catalog.test/api/mobile/icons/unit-test-patch"), env);
+    assert.equal(iconWithoutTicket.status, 401);
+    const iconWithInvalidTicket = await handleSecureApi(new Request("https://catalog.test/api/mobile/icons/unit-test-patch?ticket=invalid"), env);
+    assert.equal(iconWithInvalidTicket.status, 401);
 
     const clientNonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const sessionResponse = await handleSecureApi(
@@ -254,16 +287,29 @@ async function main() {
     const publicDownload = await handleSecureApi(request("https://catalog.test/patches/unit-test-patch", "GET"), env);
     assert.equal(publicDownload.status, 404, "legacy public path must be blocked by the secure router");
 
-    licensesAccepted = false;
+    licenseFetchMode = "revoked";
     const revokedResponse = await handleSecureApi(request("https://catalog.test/api/mobile/catalog", "GET", null, baseHeaders), env);
     assert.equal(revokedResponse.status, 401, "license revocation must stop catalog access");
+
+    const missingBindingResponse = await handleSecureApi(
+      request("https://catalog.test/api/mobile/catalog", "GET", null, baseHeaders),
+      { ...env, LICENSE_API: undefined }
+    );
+    assert.equal(missingBindingResponse.status, 503, "missing license service binding must fail closed as unavailable");
+
+    for (const mode of ["network-error", "upstream-http-error", "malformed-json", "paused", "unrecognized"]) {
+      licenseFetchMode = mode;
+      const unavailableResponse = await handleSecureApi(request("https://catalog.test/api/mobile/catalog", "GET", null, baseHeaders), env);
+      assert.equal(unavailableResponse.status, 503, `${mode} must not be misreported as an invalid license`);
+    }
 
     console.log("PASS: catalog returns required v2 fields and both supported game selection flow and license gating");
     console.log("PASS: session envelope Ed25519 signature verifies and client-side ECDH/HKDF/AES-GCM unwrap succeeds");
     console.log("PASS: manifest signature verifies and ticketed ciphertext decrypts to the original bytes");
     console.log("PASS: protected package password is omitted from catalog and only decryptable from signed manifest ciphertext");
     console.log("PASS: one-time ticket replay and legacy public download path are rejected");
-    console.log("PASS: invalid/revoked license is rejected");
+    console.log("PASS: explicit invalid/revoked license is rejected");
+    console.log("PASS: license-service/network failures return 503 and do not impersonate invalid keys");
   } finally {
     globalThis.fetch = originalFetch;
   }

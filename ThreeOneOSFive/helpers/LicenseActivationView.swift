@@ -25,22 +25,20 @@ struct LicenseActivationView: View {
                     Spacer(minLength: 26)
 
                     VStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(accent.opacity(0.10))
-                                .frame(width: 90, height: 90)
-                                .overlay(Circle().stroke(accent.opacity(0.26), lineWidth: 1))
-                            AnimatedAnimeAvatar(size: 58)
-                                .frame(width: 58, height: 58)
-                                .shadow(color: remoteTheme.accent.opacity(0.20), radius: 14, y: 4)
-                        }
+                        Image("ExternalGH777Logo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 300)
+                            .frame(height: 169)
+                            .shadow(color: .black.opacity(0.42), radius: 16, y: 7)
+                            .accessibilityLabel("Logo GH CHEATS")
 
                         VStack(spacing: 6) {
                             Text("ACESSO LICENCIADO")
                                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                                 .tracking(1.6)
                                 .foregroundStyle(accent)
-                            Text("EXTERNAL SYSTEM")
+                            Text("EXTERNAL GH777")
                                 .font(.system(size: 27, weight: .black, design: .rounded))
                                 .tracking(2.1)
                                 .foregroundStyle(.white)

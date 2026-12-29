@@ -2,6 +2,7 @@ import { handleSecureApi } from "./secure-api.js";
 
 const CATALOG_KEY = "config/catalog.json";
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_ICON_UPLOAD_BYTES = 2 * 1024 * 1024;
 const FEATURES = new Set(["cache", "avatar", "skin", "external", "holograma"]);
 const GAMES = new Set(["ff_normal", "ff_max"]);
 const FORMATS = new Set([1, 2, 3]);
@@ -36,9 +37,11 @@ const ADMIN_HTML = `<!doctype html>
         <div><label for="packageFormatVersion">Formato do pacote</label><select id="packageFormatVersion" name="packageFormatVersion" required><option value="1">Formato 1</option><option value="2" selected>Formato 2</option><option value="3">Formato 3</option></select></div>
       </div>
       <label for="file">Arquivo .3105 ou .3106 (máximo 20 MiB)</label><input id="file" name="file" type="file" accept=".3105,.3106,application/octet-stream" required>
+      <label for="iconFile">Foto do patch (opcional; PNG, JPG ou WebP; máximo 2 MiB)</label><input id="iconFile" name="iconFile" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp">
+      <p class="note">A foto será exibida no card do patch; os arquivos .3105/.3106 continuarão protegidos.</p>
       <label><input id="isPasswordProtected" name="isPasswordProtected" type="checkbox" value="true" style="width:auto;margin-right:8px">Pacote protegido por senha</label>
       <div id="passwordWrap" class="hidden"><label for="packagePassword">Senha interna do pacote</label><input id="packagePassword" name="packagePassword" type="password" autocomplete="new-password" maxlength="4096"><p class="note">Não será exibida no catálogo público; será enviada à IPA somente cifrada em manifesto assinado.</p></div>
-      <div class="actions"><button id="uploadBtn" type="submit">Enviar e adicionar</button><span class="note">O pacote e os metadados seguros serão gravados no R2.</span></div>
+      <div class="actions"><button id="uploadBtn" type="submit">Enviar e adicionar</button><span class="note">O pacote, a foto opcional e os metadados serão gravados no R2.</span></div>
     </form><div id="uploadStatus" class="status hidden" role="status"></div></div>
     <div class="card"><div class="actions" style="justify-content:space-between;margin-top:0"><h2 style="margin:0">Itens do catálogo</h2><button id="refreshBtn" type="button" class="secondary">Atualizar lista</button></div><div id="items" class="list" style="margin-top:16px"></div></div>
     <p class="foot">A senha do pacote nunca é retornada pelo endpoint administrativo de listagem nem pelo catálogo público.</p>
@@ -49,7 +52,7 @@ const ADMIN_HTML = `<!doctype html>
   let token = ""; const $ = (id) => document.getElementById(id);
   function status(node,text,kind){node.textContent=text;node.className="status"+(kind?" "+kind:"");node.classList.remove("hidden")}
   async function api(path,options={}){const headers=new Headers(options.headers||{});headers.set("Authorization","Bearer "+token);const r=await fetch(path,{...options,headers,cache:"no-store"});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||("HTTP "+r.status));return d}
-  function render(items){const root=$("items");root.replaceChildren();if(!items.length){const p=document.createElement("p");p.className="note";p.textContent="Nenhum item no catálogo.";root.append(p);return}for(const item of items){const row=document.createElement("div");row.className="item";const info=document.createElement("div");const title=document.createElement("strong");title.textContent=item.name;const meta=document.createElement("small");meta.textContent=[item.packageFilename,item.game,"formato "+item.packageFormatVersion,item.isPasswordProtected?"protegido por senha":"sem senha"].join(" · ");info.append(title,meta);const badge=document.createElement("span");badge.className="pill";badge.textContent=item.feature;const remove=document.createElement("button");remove.type="button";remove.className="danger";remove.textContent="Remover";remove.addEventListener("click",async()=>{if(!confirm("Remover "+item.name+" e apagar o arquivo do R2?"))return;remove.disabled=true;try{await api("/admin/api/items",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:item.id})});status($("uploadStatus"),"Item removido: "+item.name,"ok");await loadItems()}catch(e){status($("uploadStatus"),e.message,"error")}finally{remove.disabled=false}});row.append(info,badge,remove);root.append(row)}}
+  function render(items){const root=$("items");root.replaceChildren();if(!items.length){const p=document.createElement("p");p.className="note";p.textContent="Nenhum item no catálogo.";root.append(p);return}for(const item of items){const row=document.createElement("div");row.className="item";const info=document.createElement("div");const title=document.createElement("strong");title.textContent=item.name;const meta=document.createElement("small");meta.textContent=[item.packageFilename,item.game,"formato "+item.packageFormatVersion,item.isPasswordProtected?"protegido por senha":"sem senha",item.hasIcon?"com foto":"sem foto"].join(" · ");info.append(title,meta);const badge=document.createElement("span");badge.className="pill";badge.textContent=item.feature;const remove=document.createElement("button");remove.type="button";remove.className="danger";remove.textContent="Remover";remove.addEventListener("click",async()=>{if(!confirm("Remover "+item.name+", o pacote e a foto do R2?"))return;remove.disabled=true;try{await api("/admin/api/items",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:item.id})});status($("uploadStatus"),"Item removido: "+item.name,"ok");await loadItems()}catch(e){status($("uploadStatus"),e.message,"error")}finally{remove.disabled=false}});row.append(info,badge,remove);root.append(row)}}
   async function loadItems(){render((await api("/admin/api/items")).items||[])}
   const protectedBox=$("isPasswordProtected"), password=$("packagePassword");
   protectedBox.addEventListener("change",()=>{$("passwordWrap").classList.toggle("hidden",!protectedBox.checked);password.required=protectedBox.checked;if(!protectedBox.checked)password.value=""});
@@ -121,6 +124,24 @@ function cleanFilename(raw) {
   return safe || "package.3105";
 }
 
+function detectIconContentType(file, bytes) {
+  const filename = cleanFilename(file.name).toLowerCase();
+  const expected = filename.endsWith(".png") ? "image/png"
+    : filename.endsWith(".jpg") || filename.endsWith(".jpeg") ? "image/jpeg"
+    : filename.endsWith(".webp") ? "image/webp" : null;
+  const declared = String(file.type || "").toLowerCase();
+  if (!expected || (declared && declared !== expected)) return null;
+  const isPng = expected === "image/png" && bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  const isJpeg = expected === "image/jpeg" && bytes.length >= 3 &&
+    bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isWebp = expected === "image/webp" && bytes.length >= 12 &&
+    String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF" &&
+    String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP";
+  return isPng || isJpeg || isWebp ? expected : null;
+}
+
 async function adminItems(request, env) {
   const denied = await requireAdmin(request, env);
   if (denied) return denied;
@@ -133,6 +154,7 @@ async function adminItems(request, env) {
         id: item.id, name: item.name, feature: item.feature, game: item.game,
         packageFilename: item.packageFilename, packageSize: item.packageSize,
         packageFormatVersion: item.packageFormatVersion, isPasswordProtected: item.isPasswordProtected === true,
+        hasIcon: typeof item.iconR2Key === "string" && item.iconR2Key.length > 0,
         updatedAt: item.updatedAt,
       })) });
     } catch { return json({ error: "Catalog is unavailable" }, 500); }
@@ -157,6 +179,7 @@ async function adminItems(request, env) {
         await writeCatalog(env, catalog).catch(() => {});
         return json({ error: "Could not remove file; catalog rollback was attempted" }, 500);
       }
+      if (item.iconR2Key) await env.PATCHES_BUCKET.delete(item.iconR2Key).catch(() => {});
       return json({ removed: { id: item.id, name: item.name, packageFilename: item.packageFilename } });
     } catch { return json({ error: "Catalog item removal failed" }, 500); }
   }
@@ -164,7 +187,7 @@ async function adminItems(request, env) {
   let form;
   try { form = await request.formData(); }
   catch { return json({ error: "Invalid multipart form" }, 400); }
-  const file = form.get("file"), name = String(form.get("name") || "").trim().slice(0, 100);
+  const file = form.get("file"), iconFile = form.get("iconFile"), name = String(form.get("name") || "").trim().slice(0, 100);
   const feature = String(form.get("feature") || "").trim().toLowerCase();
   const game = String(form.get("game") || "").trim().toLowerCase();
   const packageFormatVersion = Number(form.get("packageFormatVersion"));
@@ -178,18 +201,26 @@ async function adminItems(request, env) {
   const fileName = cleanFilename(file.name);
   if (!/\.(3105|3106)$/i.test(fileName)) return json({ error: "Only .3105 and .3106 files are accepted" }, 400);
   if (!file.size || file.size > MAX_UPLOAD_BYTES) return json({ error: "File must be between 1 byte and 20 MiB" }, 413);
+  const hasIconFile = Boolean(iconFile && typeof iconFile.arrayBuffer === "function" && iconFile.size > 0);
+  if (hasIconFile && iconFile.size > MAX_ICON_UPLOAD_BYTES) return json({ error: "Patch photo must not exceed 2 MiB" }, 413);
   if (isPasswordProtected && (!packagePassword || new TextEncoder().encode(packagePassword).length > 4096)) {
     return json({ error: "Protected package password must be 1-4096 UTF-8 bytes" }, 400);
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const iconBytes = hasIconFile ? new Uint8Array(await iconFile.arrayBuffer()) : null;
+  const iconContentType = hasIconFile ? detectIconContentType(iconFile, iconBytes) : null;
+  if (hasIconFile && !iconContentType) return json({ error: "Patch photo must be a valid PNG, JPG, or WebP image" }, 400);
   const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
   const packageSha256 = Array.from(new Uint8Array(hashBuffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const id = crypto.randomUUID(), r2Key = `patches/${id}/${fileName}`;
+  const iconFileName = hasIconFile ? cleanFilename(iconFile.name) : "";
+  const iconR2Key = hasIconFile ? `icons/${id}/${iconFileName}` : null;
   const item = {
     id, name, feature, game, packageFilename: fileName, r2Key,
     packageSize: bytes.byteLength, packageSha256, packageFormatVersion,
     isPasswordProtected, secureTransportVersion: 2, updatedAt: Date.now(),
+    ...(iconR2Key ? { iconR2Key, iconContentType } : {}),
     ...(isPasswordProtected ? { packagePassword } : {}),
   };
   try {
@@ -198,11 +229,22 @@ async function adminItems(request, env) {
       httpMetadata: { contentType: "application/octet-stream", contentDisposition: `attachment; filename=\"${fileName}\"` },
       customMetadata: { catalogId: id },
     });
-    try { catalog.items.push(item); catalog.version += 1; await writeCatalog(env, catalog); }
-    catch (error) { await env.PATCHES_BUCKET.delete(r2Key).catch(() => {}); throw error; }
+    try {
+      if (iconR2Key && iconBytes) {
+        await env.PATCHES_BUCKET.put(iconR2Key, iconBytes, {
+          httpMetadata: { contentType: iconContentType, cacheControl: "private, no-store" },
+          customMetadata: { catalogId: id, assetType: "patch-icon" },
+        });
+      }
+      catalog.items.push(item); catalog.version += 1; await writeCatalog(env, catalog);
+    } catch (error) {
+      await env.PATCHES_BUCKET.delete(r2Key).catch(() => {});
+      if (iconR2Key) await env.PATCHES_BUCKET.delete(iconR2Key).catch(() => {});
+      throw error;
+    }
     return json({ item: {
       id, name, feature, game, packageFilename: fileName, packageSize: bytes.byteLength,
-      packageFormatVersion, isPasswordProtected, updatedAt: item.updatedAt,
+      packageFormatVersion, isPasswordProtected, hasIcon: Boolean(iconR2Key), updatedAt: item.updatedAt,
     } }, 201);
   } catch { return json({ error: "Upload or catalog update failed" }, 500); }
 }

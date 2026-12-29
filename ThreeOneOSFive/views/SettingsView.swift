@@ -97,6 +97,16 @@ struct SettingsView: View {
                             }
                             .padding(.top, 8)
                         }
+                        settingsCard("VERSÕES EM TESTE", subtitle: "Alvos de validação; ainda não declarados como compatíveis", icon: "flask.fill") {
+                            settingRow("iOS 18.7.12", value: "Teste pendente")
+                            settingRow("iOS 26.7.3", value: "Teste pendente")
+                            settingRow("iOS 27.3 Beta 2", value: "Teste pendente · build a confirmar")
+                            settingRow("iOS 27.4.x", value: "Teste pendente")
+                            Text("Esta lista organiza os testes e não altera o suporte funcional nem habilita patches.")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 14)

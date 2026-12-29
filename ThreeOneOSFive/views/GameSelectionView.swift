@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import UIKit
 
 enum SelectedGame: String, Codable, CaseIterable {
     case ffNormal = "ff_normal"
@@ -39,7 +41,7 @@ struct GameSelectionView: View {
                     ProxySystemLogo(size: 76)
                         .padding(.bottom, 14)
 
-                    Text("EXTERNAL SYSTEM")
+                    Text("EXTERNAL GH777")
                         .font(.system(size: 27, weight: .black, design: .rounded))
                         .tracking(1.4)
                         .foregroundStyle(.white)
@@ -232,15 +234,19 @@ struct ParticleFieldBackground: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.018, green: 0.018, blue: 0.018),
-                        Color(red: 0.032, green: 0.032, blue: 0.032),
-                        .black
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                LoopingBackgroundVideo()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .overlay {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.018, green: 0.018, blue: 0.018).opacity(0.66),
+                                Color(red: 0.032, green: 0.032, blue: 0.032).opacity(0.58),
+                                .black.opacity(0.72)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
 
                 Canvas { context, size in
                     Self.drawConstellation(in: &context, size: size, phase: 0, motionScale: 0, highlight: remoteTheme.highlight, deepAccent: remoteTheme.deepAccent)
@@ -339,6 +345,56 @@ struct ParticleFieldBackground: View {
         }
         for bucket in 0..<dotBuckets {
             context.fill(dotPaths[bucket], with: .color(highlight.opacity((Double(bucket) + 0.5) * 0.14)))
+        }
+    }
+}
+
+private struct LoopingBackgroundVideo: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let view = PlayerContainerView()
+        view.playerLayer.videoGravity = .resizeAspectFill
+
+        guard let url = Bundle.main.url(forResource: "ExternalGH777Background", withExtension: "mp4") else {
+            return view
+        }
+
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+        context.coordinator.player = player
+        context.coordinator.looper = looper
+        view.playerLayer.player = player
+        player.play()
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
+        if let player = context.coordinator.player, player.rate == 0, player.currentItem != nil {
+            player.play()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: PlayerContainerView, coordinator: Coordinator) {
+        coordinator.player?.pause()
+        uiView.playerLayer.player = nil
+        coordinator.looper = nil
+        coordinator.player = nil
+    }
+
+    final class Coordinator {
+        var player: AVQueuePlayer?
+        var looper: AVPlayerLooper?
+    }
+
+    final class PlayerContainerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+        var playerLayer: AVPlayerLayer {
+            layer as! AVPlayerLayer
         }
     }
 }

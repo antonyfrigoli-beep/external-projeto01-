@@ -163,7 +163,7 @@ enum FilzaLicense {
 
     // MARK: - Public API
 
-    /// Validate a key through the PatchHub POST route; credentials never enter a URL.
+    /// Validate a key through the GH777 license Worker; credentials never enter a URL.
     static func validate(key: String) async -> FilzaValidationResult {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -181,9 +181,8 @@ enum FilzaLicense {
             let inputData = try JSONSerialization.data(withJSONObject: input)
             let validationURL = patchHubBaseURL
                 .appendingPathComponent("api")
-                .appendingPathComponent("mobile")
-                .appendingPathComponent("license")
-                .appendingPathComponent("check")
+                .appendingPathComponent("keys")
+                .appendingPathComponent("validate")
             var req = URLRequest(url: validationURL)
             req.httpMethod = "POST"
             req.httpBody = inputData

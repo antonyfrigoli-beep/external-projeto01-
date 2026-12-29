@@ -43,8 +43,7 @@ final class HostBoundRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 /// Validates login keys through PatchHub and consumes its authenticated feed.
 enum FilzaLicense {
-    static let patchHubBaseURL = URL(string: "gh777-ipa-catalog.marcelamartinszx12.workers.dev
-")!
+    static let patchHubBaseURL = URL(string: "https://gh777-license-api.marcelamartinszx12.workers.dev/")!
     static let timeout: TimeInterval = 15
 
     private static func log(_ message: String) {
@@ -192,7 +191,7 @@ enum FilzaLicense {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-            let session = hostBoundSession(allowedHost: patchHubBaseURL.host ?? "painel.proxysystem.org")
+            let session = hostBoundSession(allowedHost: patchHubBaseURL.host ?? "https://gh777-license-api.marcelamartinszx12.workers.dev/")
             defer { session.invalidateAndCancel() }
             let (data, response) = try await session.data(for: req)
             let http = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -312,7 +311,7 @@ enum FilzaLicense {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             req.setValue("Bearer \(clientKey)", forHTTPHeaderField: "Authorization")
             req.setValue(deviceID, forHTTPHeaderField: "X-PatchHub-Device-Id")
-            let session = hostBoundSession(allowedHost: patchHubBaseURL.host ?? "painel.proxysystem.org")
+            let session = hostBoundSession(allowedHost: patchHubBaseURL.host ?? "https://gh777-ipa-catalog.marcelamartinszx12.workers.dev/")
             defer { session.invalidateAndCancel() }
             let (data, response) = try await session.data(for: req)
             guard let http = response as? HTTPURLResponse else {

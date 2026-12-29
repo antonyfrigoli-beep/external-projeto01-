@@ -43,7 +43,8 @@ final class HostBoundRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 /// Validates login keys through PatchHub and consumes its authenticated feed.
 enum FilzaLicense {
-    static let patchHubBaseURL = URL(string: "https://painel.proxysystem.org/catalogo/patches76")!
+    static let patchHubBaseURL = URL(string: "gh777-ipa-catalog.marcelamartinszx12.workers.dev
+")!
     static let timeout: TimeInterval = 15
 
     private static func log(_ message: String) {

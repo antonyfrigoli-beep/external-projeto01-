@@ -68,7 +68,7 @@ private struct PatchHubSessionRequest: Encodable {
 
 enum PatchHubSecureProtocol {
     static let keyID = "patchhub-ed25519-v1"
-    private static let pinnedPublicKeyBase64 = "A5dB9symJKBPenU2HgqPM08usvwb9Cl4+W2od1UVVKY="
+    private static let pinnedPublicKeyBase64 = "rpKwg7KeKkbgbExyAe/u/DHesQwHWw8nPjD2oHShKFs="
     private static let maxClockSkew: Int64 = 60
     private static let maxTicketLifetime: Int64 = 300
     private static let packageLimit = 25 * 1024 * 1024

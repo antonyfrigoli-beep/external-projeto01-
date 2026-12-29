@@ -43,7 +43,8 @@ final class HostBoundRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 /// Validates login keys through PatchHub and consumes its authenticated feed.
 enum FilzaLicense {
-    static let patchHubBaseURL = URL(string: "https://gh777-license-api.marcelamartinszx12.workers.dev/")!
+    static let licenseBaseURL = URL(string: "https://gh777-license-api.marcelamartinszx12.workers.dev/")!
+    static let patchHubBaseURL = URL(string: "https://gh777-ipa-catalog.marcelamartinszx12.workers.dev/")!
     static let timeout: TimeInterval = 15
 
     private static func log(_ message: String) {
@@ -179,7 +180,7 @@ enum FilzaLicense {
         do {
             let input: [String: Any] = ["key": trimmed, "deviceId": deviceHWID()]
             let inputData = try JSONSerialization.data(withJSONObject: input)
-            let validationURL = patchHubBaseURL
+            let validationURL = licenseBaseURL
                 .appendingPathComponent("api")
                 .appendingPathComponent("keys")
                 .appendingPathComponent("validate")
@@ -190,7 +191,7 @@ enum FilzaLicense {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-            let session = hostBoundSession(allowedHost: patchHubBaseURL.host ?? "https://gh777-license-api.marcelamartinszx12.workers.dev/")
+            let session = hostBoundSession(allowedHost: licenseBaseURL.host ?? "gh777-license-api.marcelamartinszx12.workers.dev")
             defer { session.invalidateAndCancel() }
             let (data, response) = try await session.data(for: req)
             let http = (response as? HTTPURLResponse)?.statusCode ?? 0

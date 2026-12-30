@@ -201,7 +201,7 @@ enum PatchHubSecureProtocol {
         deviceID: String,
         session: PatchHubSecureSession
     ) async throws -> Data {
-        guard validRouteID(item.id) else { throw SecureProtocolError.invalidManifest }
+        guard validRouteID(item.id) else { throw SecureProtocolError.invalidManifest("patch_id_format") }
         var request = URLRequest(url: endpoint("api", "mobile", "patches", item.id, "download"))
         request.httpMethod = "GET"
         request.timeoutInterval = 120
@@ -247,13 +247,13 @@ enum PatchHubSecureProtocol {
     }
 
     static func decryptPackage(_ bytes: Data, manifest: PatchHubPackageManifest, session: PatchHubSecureSession) throws -> Data {
-        guard bytes.count >= 16, manifest.nonce.count > 0 else { throw SecureProtocolError.invalidManifest }
+        guard bytes.count >= 16, manifest.nonce.count > 0 else { throw SecureProtocolError.invalidManifest("ciphertext_or_nonce_empty") }
         let nonce = try base64URLDecode(manifest.nonce)
         let tag = Data(bytes.suffix(16))
         let ciphertext = Data(bytes.dropLast(16))
-        guard nonce.count == 12,
-              manifest.aad == "PatchHub/package/v1|\(manifest.patchId)|\(manifest.sessionId)|\(manifest.clientNonce)" else {
-            throw SecureProtocolError.invalidManifest
+        guard nonce.count == 12 else { throw SecureProtocolError.invalidManifest("package_nonce_length") }
+        guard manifest.aad == "PatchHub/package/v1|\(manifest.patchId)|\(manifest.sessionId)|\(manifest.clientNonce)" else {
+            throw SecureProtocolError.invalidManifest("package_aad")
         }
         let plaintext = try openAESGCM(
             nonce: nonce,
@@ -271,10 +271,10 @@ enum PatchHubSecureProtocol {
 
     static func decryptPackagePassword(_ manifest: PatchHubPackageManifest, session: PatchHubSecureSession) throws -> String? {
         guard manifest.isPasswordProtected else {
-            guard manifest.encryptedPassword == nil else { throw SecureProtocolError.invalidManifest }
+            guard manifest.encryptedPassword == nil else { throw SecureProtocolError.invalidManifest("unexpected_encrypted_password") }
             return nil
         }
-        guard let box = manifest.encryptedPassword else { throw SecureProtocolError.invalidManifest }
+        guard let box = manifest.encryptedPassword else { throw SecureProtocolError.invalidManifest("missing_encrypted_password") }
         let aad = Data("PatchHub/password/v1|\(manifest.patchId)|\(manifest.sessionId)|\(manifest.clientNonce)".utf8)
         let passwordData = try openAESGCM(
             nonce: base64URLDecode(box.nonce),
@@ -285,7 +285,7 @@ enum PatchHubSecureProtocol {
         )
         guard let password = String(data: passwordData, encoding: .utf8),
               !password.isEmpty,
-              password.utf8.count <= 4096 else { throw SecureProtocolError.invalidManifest }
+              password.utf8.count <= 4096 else { throw SecureProtocolError.invalidManifest("decrypted_password_format") }
         return password
     }
 
@@ -339,35 +339,38 @@ enum PatchHubSecureProtocol {
         let packageHash = manifest.packageSha256.lowercased()
         let ciphertextHash = manifest.ciphertextSha256.lowercased()
         let ticketIs32Bytes = (try? base64URLDecode(manifest.ticketToken).count) == 32
-        guard manifest.version == 1,
-              manifest.keyId == keyID,
-              manifest.patchId == item.id,
-              manifest.sessionId == session.sessionID,
-              manifest.deviceIdHash == deviceHash,
-              manifest.clientNonce == expectedNonce,
-              manifest.issuedAt <= now + maxClockSkew,
-              manifest.issuedAt >= now - maxTicketLifetime - maxClockSkew,
-              manifest.expiresAt > now,
-              manifest.expiresAt <= now + maxTicketLifetime,
-              manifest.expiresAt <= session.expiresAt,
-              manifest.expiresAt > manifest.issuedAt,
-              manifest.expiresAt - manifest.issuedAt <= maxTicketLifetime,
-              ticketIs32Bytes,
-              manifest.packageSize == item.packageSize,
-              manifest.packageSize > 0,
-              manifest.packageSize <= packageLimit,
-              packageHash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              packageHash == item.packageSha256?.lowercased(),
-              manifest.packageFormatVersion == item.packageFormatVersion,
-              (1...3).contains(manifest.packageFormatVersion),
-              manifest.isPasswordProtected == item.isPasswordProtected,
-              manifest.ciphertextSize == manifest.packageSize + 16,
-              manifest.ciphertextSha256.count == 64,
-              ciphertextHash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              manifest.nonce.count >= 16,
-              manifest.aad == "PatchHub/package/v1|\(manifest.patchId)|\(manifest.sessionId)|\(manifest.clientNonce)",
-              manifest.isPasswordProtected == (manifest.encryptedPassword != nil) else {
-            throw SecureProtocolError.invalidManifest
+        let checks: [(String, Bool)] = [
+            ("version", manifest.version == 1),
+            ("key_id", manifest.keyId == keyID),
+            ("patch_id", manifest.patchId == item.id),
+            ("session_id", manifest.sessionId == session.sessionID),
+            ("device_hash", manifest.deviceIdHash == deviceHash),
+            ("client_nonce", manifest.clientNonce == expectedNonce),
+            ("issued_at_future", manifest.issuedAt <= now + maxClockSkew),
+            ("issued_at_expired", manifest.issuedAt >= now - maxTicketLifetime - maxClockSkew),
+            ("expired", manifest.expiresAt > now),
+            ("expiry_too_far", manifest.expiresAt <= now + maxTicketLifetime),
+            ("expiry_after_session", manifest.expiresAt <= session.expiresAt),
+            ("expiry_order", manifest.expiresAt > manifest.issuedAt),
+            ("ticket_lifetime", manifest.expiresAt - manifest.issuedAt <= maxTicketLifetime),
+            ("ticket_token", ticketIs32Bytes),
+            ("package_size_match", manifest.packageSize == item.packageSize),
+            ("package_size_range", manifest.packageSize > 0 && manifest.packageSize <= packageLimit),
+            ("package_hash_format", packageHash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil),
+            ("package_hash_match", packageHash == item.packageSha256?.lowercased()),
+            ("package_format_match", manifest.packageFormatVersion == item.packageFormatVersion),
+            ("package_format_range", (1...3).contains(manifest.packageFormatVersion)),
+            ("password_flag", manifest.isPasswordProtected == item.isPasswordProtected),
+            ("ciphertext_size", manifest.ciphertextSize == manifest.packageSize + 16),
+            ("ciphertext_hash_length", manifest.ciphertextSha256.count == 64),
+            ("ciphertext_hash_format", ciphertextHash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil),
+            ("nonce_length", manifest.nonce.count >= 16),
+            ("aad", manifest.aad == "PatchHub/package/v1|\(manifest.patchId)|\(manifest.sessionId)|\(manifest.clientNonce)"),
+            ("password_payload", manifest.isPasswordProtected == (manifest.encryptedPassword != nil)),
+        ]
+        let failedChecks = checks.compactMap { name, passed in passed ? nil : name }
+        guard failedChecks.isEmpty else {
+            throw SecureProtocolError.invalidManifest(failedChecks.joined(separator: ","))
         }
     }
 
@@ -386,7 +389,7 @@ enum PatchHubSecureProtocol {
         let normalized = value.replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         let padded = normalized + String(repeating: "=", count: (4 - normalized.count % 4) % 4)
-        guard let data = Data(base64Encoded: padded) else { throw SecureProtocolError.invalidManifest }
+        guard let data = Data(base64Encoded: padded) else { throw SecureProtocolError.invalidManifest("base64url_decode") }
         return data
     }
 
@@ -425,7 +428,7 @@ enum PatchHubSecureProtocol {
         key: SymmetricKey,
         aad: Data
     ) throws -> Data {
-        guard nonce.count == 12, tag.count == 16 else { throw SecureProtocolError.invalidManifest }
+        guard nonce.count == 12, tag.count == 16 else { throw SecureProtocolError.invalidManifest("aes_gcm_nonce_or_tag_length") }
         let sealedBox = try AES.GCM.SealedBox(
             nonce: AES.GCM.Nonce(data: nonce),
             ciphertext: ciphertext,
@@ -438,7 +441,7 @@ enum PatchHubSecureProtocol {
 enum SecureProtocolError: Error {
     case signatureInvalid
     case invalidSession
-    case invalidManifest
+    case invalidManifest(String)
     case serverRejected
     case licenseRejected
     case legacyPatch

@@ -513,7 +513,9 @@ enum FilzaLicense {
                     return .failure("O manifesto Ed25519 do PatchHub é inválido; o patch foi bloqueado.")
                 case .hashMismatch:
                     return .failure("O hash ou tamanho recebido não corresponde ao manifesto assinado; o patch foi bloqueado.")
-                case .invalidManifest, .invalidSession:
+                case .invalidManifest(let reason):
+                    return .failure("Validação segura recusou o manifesto (\(reason)); o patch foi bloqueado.")
+                case .invalidSession:
                     return .failure("O manifesto, a sessão ou a validade do download não passou na verificação; o patch foi bloqueado.")
                 case .licenseRejected:
                     return .failure("A licença não está válida para este dispositivo.")

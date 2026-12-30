@@ -26,8 +26,9 @@ assert "remoteTheme.accent" in BACKGROUND and "remoteTheme.highlight" in BACKGRO
 assert "@State private var particlePhase" not in BACKGROUND
 assert "accessibilityReduceMotion" not in BACKGROUND
 
-# Login uses a bundled, looping anime GIF while preserving the existing license flow.
-assert 'AnimatedAnimeAvatar(size: 58)' in ACTIVATION
+# The activation screen displays the selected logo and the separate brand name.
+assert 'Image("ExternalGH777Logo")' in ACTIVATION
+assert 'Text("EXTERNAL GH777")' in ACTIVATION
 assert 'Bundle.main.url(forResource: "LoginAnimeAvatar", withExtension: "gif")' in ACTIVATION
 assert "CGImageSourceCreateWithURL" in ACTIVATION
 assert "UIImage.animatedImage(with: frames, duration:" in ACTIVATION
